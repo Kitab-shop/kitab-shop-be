@@ -85,7 +85,8 @@
     "test:variant-pricing": "node test/regression/variant-pricing.regression.mjs",
     "test:manual-confirmation": "node test/regression/manual-confirmation.regression.mjs",
     "test:feedback": "node test/regression/feedback.regression.mjs",
-    "test:footer-contact-migration": "node test/regression/footer-contact-migration.regression.mjs"
+    "test:footer-contact-migration": "node test/regression/footer-contact-migration.regression.mjs",
+    "test:footer-contact-privacy": "node test/regression/footer-contact-privacy.regression.mjs"
   },
   "keywords": [],
   "author": "",

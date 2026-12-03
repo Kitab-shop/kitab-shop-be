@@ -73,6 +73,7 @@ const suites = [
   "manual-confirmation.regression.mjs",
   "feedback.regression.mjs",
   "footer-contact-migration.regression.mjs",
+  "footer-contact-privacy.regression.mjs",
 ];
 
 const run = (file) =>

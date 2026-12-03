@@ -87,7 +87,16 @@ const FooterSettingSchema = new mongoose.Schema(
       type: [FooterTrustBadgeSchema],
       default: [],
     },
+    // Only `email` and `publicLocation` are ever served publicly (see
+    // footer.controller.js toPublicContact). The phone number is shown to
+    // signed-in customers with an order; the street address and map link only
+    // to admins and on the bill of supply (bill-number.service.js).
     contact: {
+      publicLocation: {
+        type: String,
+        default: "New Delhi, India",
+        trim: true,
+      },
       phone: {
         type: String,
         default: "+91 98XXX XXXXX",
