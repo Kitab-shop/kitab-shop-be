@@ -6,16 +6,25 @@ import { deleteImageAsset, saveImageAsset } from "../../utils/image-upload.js";
 import {
   addDeliveryDays,
   attachReviewSummary,
-  computeRelevanceScore,
   escapeRegex,
   findUnsupportedVariantFormat,
-  fuzzyScore,
   normalizeProductStyles,
   resolveVariantPayload,
   toBoolean,
   trackSearch,
 } from "./product-query.service.js";
 import { buildSeoFields } from "./product-seo.service.js";
+import {
+  SEARCH_RANKING_FIELDS,
+  buildAnyTokenFilter,
+  buildSearchFilter,
+  compareRanked,
+  fuzzyMatch,
+  loadCategoryIdsForTokens,
+  parseQuery,
+  partialMatchThreshold,
+  scoreProduct,
+} from "./product-search.service.js";
 import { getCodAvailabilityHint } from "../orders/order-shipping.service.js";
 import { getDeliveryDaysForPincode } from "./delivery-estimate.service.js";
 import {
@@ -309,34 +318,34 @@ export const GetAllProduct = async (req, res) => {
 };
 
 /**
- * Both ranking paths below score in JavaScript, which used to mean fetching
- * whole documents — images, variants, reviews and all — for every candidate.
- * That is what forced the old row caps (1000 for relevance, 300 for fuzzy), and
- * those caps were silent: past them the results *and* the reported total were
- * simply wrong, so page numbers lied. Scoring only reads a handful of short
- * text fields, so rank on a projection across the full match set and hydrate
- * only the page actually being returned.
+ * Search ranks in JavaScript (see product-search.service.js), on a projection
+ * of the fields the scorer reads; only the page actually returned is hydrated
+ * into full documents.
+ *
+ * Three passes, each only when the one before found nothing:
+ *   1. all   — every query word matches some field of the book
+ *   2. partial — at least half the words match (3+ word queries only)
+ *   3. fuzzy — every word is within a small typo allowance of the title,
+ *              author, publisher or category
+ * A later pass never replaces results from an earlier one: a correct match
+ * followed by a "close spelling" of something else is worse than the match.
  */
-const RELEVANCE_RANKING_FIELDS =
-  "name brand author producthightlight description bestseller viewCount createdAt";
-const FUZZY_RANKING_FIELDS = "name brand author producthightlight viewCount category_id";
 
 /**
- * Ceilings on the two ranking passes below.
- *
- * Both used to be unbounded. The relevance pass loaded EVERY regex match into Node to
- * sort in JavaScript, and the fuzzy pass read the entire collection — the latter firing
- * on any search returning fewer than 3 hits, which is every typo. On a 1-vCPU VPS with a
- * self-hosted mongod that is the most expensive thing a logged-out visitor can trigger,
- * and the only thing in front of it is a rate limiter.
- *
- * Both passes rank a candidate set and then show one page of it, so a ceiling costs
- * nothing a user can perceive: no one reaches page 40 of a fuzzy match. The autocomplete
- * fuzzy fallback already capped itself at 200 — these are the same idea, applied to the
- * paths that were missed.
+ * Ceilings on the ranking passes. A pass ranks a candidate set and shows one
+ * page of it, so a ceiling costs nothing a user can perceive — no one reaches
+ * page 40 of a search — while an unbounded pass is the most expensive thing a
+ * logged-out visitor could trigger on a 1-vCPU VPS. `total` still comes from
+ * countDocuments, so pagination stays honest for the strict pass.
  */
 const RELEVANCE_CANDIDATE_LIMIT = 500;
 const FUZZY_CANDIDATE_LIMIT = 400;
+const AUTOCOMPLETE_CANDIDATE_LIMIT = 200;
+const AUTOCOMPLETE_RESULTS = 10;
+
+const SEARCH_PROJECTION = `${SEARCH_RANKING_FIELDS} price`;
+const FUZZY_PROJECTION = "name author publisher brand category_id bestseller viewCount createdAt price";
+const AUTOCOMPLETE_PROJECTION = `${SEARCH_RANKING_FIELDS} image price stock`;
 
 /** Re-reads a ranked page of products in full, preserving the ranked order. */
 const hydrateRankedPage = async (rankedIds) => {
@@ -351,96 +360,125 @@ const hydrateRankedPage = async (rankedIds) => {
   return rankedIds.map((id) => byId.get(String(id))).filter(Boolean);
 };
 
+const SORTS = {
+  newest: { createdAt: -1 },
+  price_asc: { price: 1 },
+  price_desc: { price: -1 },
+  popularity: { viewCount: -1, createdAt: -1 },
+  relevance: { bestseller: -1, viewCount: -1, createdAt: -1 },
+};
+
+/** The same orders as SORTS, for result lists that were ranked in memory. */
+const IN_MEMORY_SORTS = {
+  newest: (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
+  price_asc: (a, b) => (a.price || 0) - (b.price || 0),
+  price_desc: (a, b) => (b.price || 0) - (a.price || 0),
+  popularity: (a, b) =>
+    (b.viewCount || 0) - (a.viewCount || 0) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
+};
+
+/** Adds a text clause to the facet filters without disturbing them. */
+const withText = (facets, textFilter) =>
+  textFilter ? { ...facets, $and: [...(facets.$and || []), textFilter] } : facets;
+
+/** Scores candidates against the query, best first. */
+const rankCandidates = (parsed, candidates, context) =>
+  candidates
+    .map((product) => ({ product, ...scoreProduct(parsed, product, context) }))
+    .sort(compareRanked);
+
+/** Matches for a 3+ word query where no book has every word: at least half of them. */
+const findPartialMatches = async (parsed, facets, context, limit) => {
+  if (parsed.tokens.length < 3) return [];
+  const anyToken = buildAnyTokenFilter(parsed, context);
+  if (!anyToken) return [];
+  const candidates = await productModel
+    .find(withText(facets, anyToken))
+    .select(limit.projection)
+    .sort({ viewCount: -1, createdAt: -1 })
+    .limit(limit.candidates)
+    .lean();
+  const threshold = partialMatchThreshold(parsed);
+  return rankCandidates(parsed, candidates, context).filter((entry) => entry.matched >= threshold);
+};
+
+/** Typo-tolerant matches, closest first. Never for ISBNs or numbers, where a near miss is another book. */
+const findFuzzyMatches = async (parsed, facets, limit) => {
+  if (parsed.isbn || parsed.numericOnly) return [];
+  const candidates = await productModel
+    .find(facets)
+    .select(limit.projection)
+    .populate("category_id", "name")
+    .sort({ viewCount: -1, createdAt: -1 })
+    .limit(limit.candidates)
+    .lean();
+  return candidates
+    .map((product) => ({ product, distance: fuzzyMatch(parsed, product) }))
+    .filter(({ distance }) => distance !== null)
+    .sort((a, b) => a.distance - b.distance || (b.product.viewCount || 0) - (a.product.viewCount || 0));
+};
+
 export const SearchProducts = async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();
     const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
-    const filter = {};
+    const facets = {};
 
-    if (q) {
-      const regex = new RegExp(escapeRegex(q), "i");
-      filter.$or = [
-        { name: regex },
-        { brand: regex },
-        { author: regex },
-        { producthightlight: regex },
-        { description: regex },
-      ];
-    }
-    if (req.query.categoryId) filter.category_id = req.query.categoryId;
-    if (req.query.brand) filter.brand = new RegExp(`^${escapeRegex(req.query.brand)}$`, "i");
-    if (req.query.author) filter.author = new RegExp(`^${escapeRegex(req.query.author)}$`, "i");
-    if (req.query.language) filter.language = new RegExp(`^${escapeRegex(req.query.language)}$`, "i");
+    if (req.query.categoryId) facets.category_id = req.query.categoryId;
+    if (req.query.brand) facets.brand = new RegExp(`^${escapeRegex(req.query.brand)}$`, "i");
+    if (req.query.author) facets.author = new RegExp(`^${escapeRegex(req.query.author)}$`, "i");
+    if (req.query.language) facets.language = new RegExp(`^${escapeRegex(req.query.language)}$`, "i");
     // Only ACTIVE variants count: an inactive format (e.g. the seeded E-book
     // placeholders) must never let shoppers filter into an unbuyable set.
     if (req.query.format) {
-      filter.variants = {
+      facets.variants = {
         $elemMatch: {
           "attributes.Format": new RegExp(`^${escapeRegex(req.query.format)}$`, "i"),
           active: true,
         },
       };
     }
-    if (req.query.inStock === "true") filter.stock = { ...(filter.stock || {}), $gt: 0 };
+    if (req.query.inStock === "true") facets.stock = { $gt: 0 };
     if (req.query.minPrice || req.query.maxPrice) {
-      filter.price = {};
-      if (req.query.minPrice) filter.price.$gte = Number(req.query.minPrice);
-      if (req.query.maxPrice) filter.price.$lte = Number(req.query.maxPrice);
+      facets.price = {};
+      if (req.query.minPrice) facets.price.$gte = Number(req.query.minPrice);
+      if (req.query.maxPrice) facets.price.$lte = Number(req.query.maxPrice);
     }
 
-    const sortMode = String(req.query.sort || "relevance");
-    const sort =
-      sortMode === "newest"
-        ? { createdAt: -1 }
-        : sortMode === "price_asc"
-          ? { price: 1 }
-          : sortMode === "price_desc"
-            ? { price: -1 }
-            : sortMode === "popularity"
-              ? { viewCount: -1, createdAt: -1 }
-              : { bestseller: -1, viewCount: -1, createdAt: -1 };
+    const sortMode = SORTS[req.query.sort] ? String(req.query.sort) : "relevance";
+    const parsed = parseQuery(q);
+    const hasQuery = parsed.tokens.length > 0 || Boolean(parsed.isbn);
+    const context = { categoryIdsByToken: await loadCategoryIdsForTokens(parsed.tokens) };
+    const filter = withText(facets, buildSearchFilter(parsed, context));
+    const pageSlice = (list) => list.slice((page - 1) * limit, page * limit);
 
     let products;
     let total;
-    if (sortMode === "relevance" && q) {
-      // A plain DB sort can't express "how well does this match what was
-      // typed" — only popularity/recency. So for the default "relevance"
-      // search-with-a-query case, rank matches by text relevance first
-      // (exact/prefix/word-match on name beats a weaker brand-only match),
-      // falling back to popularity only to break ties within the same
-      // relevance tier.
-      // countDocuments runs alongside rather than being inferred from the candidate
-      // array: with a ceiling in place `candidates.length` is no longer the true match
-      // count, and pagination reads `total`. The count still scans, but it never
-      // materialises documents into Node, which was the part that actually hurt.
+    let matchMode = "all";
+
+    if (q && !hasQuery) {
+      // Only punctuation was typed: there is nothing to match, and an empty
+      // text filter would otherwise return the whole catalogue.
+      products = [];
+      total = 0;
+    } else if (hasQuery && sortMode === "relevance") {
+      // countDocuments runs alongside rather than being read off the candidate
+      // array: with a ceiling in place the array length is not the true count.
       const [candidates, matchCount] = await Promise.all([
-        productModel
-          .find(filter)
-          .select(RELEVANCE_RANKING_FIELDS)
-          .limit(RELEVANCE_CANDIDATE_LIMIT)
-          .lean(),
+        productModel.find(filter).select(SEARCH_PROJECTION).limit(RELEVANCE_CANDIDATE_LIMIT).lean(),
         productModel.countDocuments(filter),
       ]);
-      candidates.sort((a, b) => {
-        const relevanceDiff = computeRelevanceScore(q, a) - computeRelevanceScore(q, b);
-        if (relevanceDiff !== 0) return relevanceDiff;
-        if (Boolean(b.bestseller) !== Boolean(a.bestseller)) {
-          return (b.bestseller ? 1 : 0) - (a.bestseller ? 1 : 0);
-        }
-        if ((b.viewCount || 0) !== (a.viewCount || 0)) return (b.viewCount || 0) - (a.viewCount || 0);
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      });
       total = matchCount;
       products = await hydrateRankedPage(
-        candidates.slice((page - 1) * limit, page * limit).map((candidate) => candidate._id),
+        pageSlice(rankCandidates(parsed, candidates, context)).map((entry) => entry.product._id),
       );
     } else {
       [products, total] = await Promise.all([
         productModel
           .find(filter)
           .populate("category_id")
-          .sort(sort)
+          .sort(SORTS[sortMode])
           .skip((page - 1) * limit)
           .limit(limit)
           .lean(),
@@ -448,34 +486,28 @@ export const SearchProducts = async (req, res) => {
       ]);
     }
 
-    let usedFuzzy = false;
-    if (q && products.length < 3) {
-      // Typo tolerance cannot be index-backed, so this scores the whole
-      // catalogue — cheap on a projection, and the only way a misspelling finds
-      // a book that is not already among the most-viewed. The DB sort stays
-      // because Array.sort is stable: it is what breaks ties between equal
-      // score and view count.
-      // The sort is index-backed by { viewCount: -1, createdAt: -1 }, so the ceiling
-      // takes the most-viewed N — exactly the set a typo should be matched against.
-      // The populate stays: fuzzyScore reads category_id.name.
-      const candidates = await productModel
-        .find({})
-        .select(FUZZY_RANKING_FIELDS)
-        .populate("category_id", "name")
-        .sort({ viewCount: -1, createdAt: -1 })
-        .limit(FUZZY_CANDIDATE_LIMIT)
-        .lean();
-      const fuzzyMatches = candidates
-        .map((product) => ({ product, score: fuzzyScore(q, product) }))
-        .filter(({ score }) => score <= 2)
-        .sort((a, b) => a.score - b.score || (b.product.viewCount || 0) - (a.product.viewCount || 0))
-        .map(({ product }) => product);
-      if (fuzzyMatches.length > products.length) {
-        total = fuzzyMatches.length;
-        products = await hydrateRankedPage(
-          fuzzyMatches.slice((page - 1) * limit, page * limit).map((match) => match._id),
-        );
-        usedFuzzy = true;
+    if (hasQuery && total === 0) {
+      let fallback = (
+        await findPartialMatches(parsed, facets, context, {
+          projection: SEARCH_PROJECTION,
+          candidates: RELEVANCE_CANDIDATE_LIMIT,
+        })
+      ).map((entry) => entry.product);
+      if (fallback.length > 0) {
+        matchMode = "partial";
+      } else {
+        fallback = (
+          await findFuzzyMatches(parsed, facets, {
+            projection: FUZZY_PROJECTION,
+            candidates: FUZZY_CANDIDATE_LIMIT,
+          })
+        ).map((entry) => entry.product);
+        if (fallback.length > 0) matchMode = "fuzzy";
+      }
+      if (fallback.length > 0) {
+        if (IN_MEMORY_SORTS[sortMode]) fallback.sort(IN_MEMORY_SORTS[sortMode]);
+        total = fallback.length;
+        products = await hydrateRankedPage(pageSlice(fallback).map((product) => product._id));
       }
     }
 
@@ -494,7 +526,8 @@ export const SearchProducts = async (req, res) => {
       data,
       meta: {
         query: q,
-        usedFuzzy,
+        matchMode,
+        usedFuzzy: matchMode === "fuzzy",
       },
       pagination: {
         page,
@@ -511,61 +544,59 @@ export const SearchProducts = async (req, res) => {
 export const AutocompleteProducts = async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();
-    if (q.length < 2) {
+    const parsed = parseQuery(q);
+    if (q.length < 2 || (parsed.tokens.length === 0 && !parsed.isbn)) {
       return res.status(200).json({ success: true, data: [] });
     }
 
-    const regex = new RegExp(escapeRegex(q), "i");
-    // Pull a wider pool than the 10 we'll actually show, so a highly
-    // relevant match (e.g. name starts with the query) can't get crowded
-    // out by more-viewed-but-weaker matches before relevance gets a say.
-    let products = await productModel
-      .find({ $or: [{ name: regex }, { brand: regex }, { author: regex }] })
-      .select("name brand author publisher image price stock viewCount")
-      .limit(50)
+    const context = { categoryIdsByToken: await loadCategoryIdsForTokens(parsed.tokens) };
+    // A wider pool than the 10 shown, taken most-viewed first, so ranking — not
+    // whichever documents the scan reached first — decides what is shown.
+    const pool = await productModel
+      .find(buildSearchFilter(parsed, context))
+      .select(AUTOCOMPLETE_PROJECTION)
+      .sort({ viewCount: -1, createdAt: -1 })
+      .limit(AUTOCOMPLETE_CANDIDATE_LIMIT)
       .lean();
-    products.sort((a, b) => {
-      const relevanceDiff = computeRelevanceScore(q, a) - computeRelevanceScore(q, b);
-      if (relevanceDiff !== 0) return relevanceDiff;
-      return (b.viewCount || 0) - (a.viewCount || 0);
-    });
-    products = products.slice(0, 10);
 
-    let usedFuzzy = false;
-    if (products.length < 4) {
-      const candidates = await productModel
-        .find({})
-        .select("name brand author publisher image price stock viewCount createdAt")
-        .sort({ viewCount: -1, createdAt: -1 })
-        .limit(200)
-        .lean();
-      const fuzzyMatches = candidates
-        .map((product) => ({ product, score: fuzzyScore(q, product) }))
-        .filter(({ score }) => score <= 2)
-        .sort((a, b) => a.score - b.score || (b.product.viewCount || 0) - (a.product.viewCount || 0))
-        .map(({ product }) => product);
-      if (fuzzyMatches.length > products.length) {
-        products = fuzzyMatches.slice(0, 10);
-        usedFuzzy = true;
-      }
+    let matchMode = "all";
+    let entries = rankCandidates(parsed, pool, context);
+    if (entries.length === 0) {
+      entries = await findPartialMatches(parsed, {}, context, {
+        projection: AUTOCOMPLETE_PROJECTION,
+        candidates: AUTOCOMPLETE_CANDIDATE_LIMIT,
+      });
+      if (entries.length > 0) matchMode = "partial";
     }
+    if (entries.length === 0) {
+      entries = (
+        await findFuzzyMatches(parsed, {}, {
+          projection: `${AUTOCOMPLETE_PROJECTION} viewCount`,
+          candidates: AUTOCOMPLETE_CANDIDATE_LIMIT,
+        })
+      ).map(({ product }) => ({ product, matchedOn: "similar" }));
+      if (entries.length > 0) matchMode = "fuzzy";
+    }
+    entries = entries.slice(0, AUTOCOMPLETE_RESULTS);
 
     // Fire-and-forget — this runs on every debounced keystroke, so awaiting
     // an analytics write here directly adds to perceived typing latency.
-    trackSearch({ req, query: q, resultCount: products.length, source: "autocomplete" });
+    trackSearch({ req, query: q, resultCount: entries.length, source: "autocomplete" });
 
     return res.status(200).json({
       success: true,
-      meta: { query: q, usedFuzzy },
-      data: products.map((product) => ({
+      meta: { query: q, matchMode, usedFuzzy: matchMode === "fuzzy" },
+      data: entries.map(({ product, matchedOn }) => ({
         id: product._id,
         name: product.name,
         brand: product.brand,
         author: product.author || "",
         publisher: product.publisher || "",
+        isbn: product.isbn || "",
         image: product.image,
         price: product.price,
         inStock: product.stock > 0,
+        matchedOn: matchedOn || "title",
       })),
     });
   } catch (error) {

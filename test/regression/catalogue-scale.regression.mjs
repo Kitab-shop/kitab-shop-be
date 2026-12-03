@@ -35,13 +35,14 @@ await connect();
 const ProductModel = (await import("../../src/modules/products/Product.model.js")).default;
 // Registers the Category schema on the connection: every read here populates
 // category_id, and mongoose resolves that by model name at query time.
-await import("../../src/modules/categories/Category.model.js");
-const { GetAllProduct, SearchProducts, invalidateCatalogueCache } = await import(
+const CategoryModel = (await import("../../src/modules/categories/Category.model.js")).default;
+const { GetAllProduct, SearchProducts, AutocompleteProducts, invalidateCatalogueCache } = await import(
   "../../src/modules/products/product.controller.js"
 );
 
 const MARKER = marker("catscale");
 const trash = [];
+const categoryTrash = [];
 
 /** Captures everything GetAllProduct can send, not just res.json(). */
 const callController = async (handler, { query = {}, headers = {} } = {}) => {
@@ -207,8 +208,97 @@ try {
   );
   const fuzzyHit = (fuzzy.body?.data || []).find((product) => product.name === fuzzyName);
   ok("the fuzzy match is a complete document, not a projection", fuzzyHit?.image === "fixture.png");
+
+  // ---------------------------------------------------------------------------
+  section("Search finds a book by any detail: ISBN, description, author, edition, category");
+
+  // Every word below carries the pid, so nothing in a real catalogue can match.
+  const pid = process.pid;
+  const digits = String(pid).padStart(8, "0").slice(-8);
+  const ISBN = `978-0-${digits.slice(0, 4)}-${digits.slice(4)}-1`;
+  const category = await CategoryModel.create({ name: `Tidepool${pid} Readers`, tagline: "fixture", image: "fixture.png" });
+  categoryTrash.push(category._id);
+
+  const book = await makeProduct(`Quillmere${pid} Lantern Tales`, {
+    author: `Ysolde Brannick${pid}`,
+    publisher: `Owlbright${pid} Press`,
+    isbn: ISBN,
+    description: `A ferryman named Tobiah${pid} charts glowworm${pid} rivers at dusk.`,
+    // Not a custom language: a deployment still carrying the old text index
+    // rejects any value MongoDB cannot stem. Language matching is unit-tested.
+    edition: `Lamplight${pid} Edition`,
+    category_id: category._id,
+    variants: [{ name: "Paperback", sku: `${ISBN}-PA`, attributes: { Format: "Paperback" }, price: 500, stock: 5 }],
+  });
+  // Shares one word with the book, so it is a decoy for "every word must match".
+  await makeProduct(`Glowworm${pid} Almanac`, { description: "Unrelated fixture." });
+
+  const search = (q) => callController(SearchProducts, { query: { q } });
+  const names = (response) => (response.body?.data || []).map((product) => product.name);
+  const findsOnlyTheBook = async (label, q) => {
+    const response = await search(q);
+    ok(
+      label,
+      names(response).length === 1 && names(response)[0] === book.name,
+      `"${q}" -> ${names(response).join(", ") || "nothing"} (${response.body?.meta?.matchMode})`,
+    );
+    return response;
+  };
+
+  const byIsbn = await findsOnlyTheBook("the hyphenated ISBN finds the book", ISBN);
+  ok("an ISBN hit is a strict match, not a fallback", byIsbn.body?.meta?.matchMode === "all");
+  await findsOnlyTheBook("the ISBN typed without hyphens finds the book", ISBN.replace(/-/g, ""));
+  await findsOnlyTheBook("description words in a different order find the book", `glowworm${pid} tobiah${pid}`);
+  await findsOnlyTheBook("author surname plus a title word finds the book", `lantern brannick${pid}`);
+  await findsOnlyTheBook("the publisher finds the book", `Owlbright${pid}`);
+  await findsOnlyTheBook("the edition finds the book", `lamplight${pid}`);
+  await findsOnlyTheBook("the category name finds the book", `tidepool${pid}`);
+
+  const decoy = await search(`glowworm${pid}`);
+  ok(
+    "a word shared by two books returns both, the title hit first",
+    names(decoy)[0] === `Glowworm${pid} Almanac` && names(decoy).includes(book.name),
+    names(decoy).join(", "),
+  );
+
+  section("Fallbacks never replace or pad out a real match");
+
+  const author = await search(`Ysolde Brannick${pid}`);
+  ok(
+    "a single correct author match comes back alone, with no 'close spellings' added",
+    names(author).length === 1 && author.body?.meta?.usedFuzzy === false,
+    names(author).join(", "),
+  );
+  const partial = await search(`quillmere${pid} lantern zzznotaword${pid}`);
+  ok(
+    "a 3-word query with one unknown word falls back to a partial match",
+    partial.body?.meta?.matchMode === "partial" && names(partial)[0] === book.name,
+    `${partial.body?.meta?.matchMode}: ${names(partial).join(", ")}`,
+  );
+  const wrongIsbn = await search(ISBN.replace(/1$/, "9"));
+  ok(
+    "a mistyped ISBN finds nothing rather than a near miss",
+    names(wrongIsbn).length === 0,
+    names(wrongIsbn).join(", "),
+  );
+  const punctuation = await search("!!!");
+  ok("a query of only punctuation returns nothing, not the catalogue", names(punctuation).length === 0);
+
+  const autocomplete = await callController(AutocompleteProducts, { query: { q: ISBN.replace(/-/g, "") } });
+  ok(
+    "autocomplete finds the book by ISBN and says that is what matched",
+    autocomplete.body?.data?.[0]?.name === book.name && autocomplete.body?.data?.[0]?.matchedOn === "isbn",
+    JSON.stringify(autocomplete.body?.data?.[0] ?? null),
+  );
+  const autoDescription = await callController(AutocompleteProducts, { query: { q: `tobiah${pid}` } });
+  ok(
+    "autocomplete finds the book by a description word",
+    autoDescription.body?.data?.[0]?.matchedOn === "description",
+    JSON.stringify(autoDescription.body?.data?.[0] ?? null),
+  );
 } finally {
   if (trash.length > 0) await ProductModel.deleteMany({ _id: { $in: trash } });
+  if (categoryTrash.length > 0) await CategoryModel.deleteMany({ _id: { $in: categoryTrash } });
   invalidateCatalogueCache();
   await mongoose.disconnect();
 }
