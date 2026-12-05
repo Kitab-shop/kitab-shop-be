@@ -10,8 +10,8 @@
 #   BACKUP_DIR=/var/backups/kitab ./scripts/backup-db.sh
 #   RETENTION_DAYS=30 ./scripts/backup-db.sh
 #
-# Cron example (daily at 02:30, log to syslog):
-#   30 2 * * * cd /srv/kitab-shop-be && BACKUP_DIR=/var/backups/kitab \
+# Cron example (daily at 02:30, log to syslog), for /etc/cron.d/ on the VPS:
+#   30 2 * * * root cd /root/srv/kitab-shop-be && BACKUP_DIR=/var/backups/kitab \
 #     ./scripts/backup-db.sh 2>&1 | logger -t kitab-backup
 
 set -euo pipefail

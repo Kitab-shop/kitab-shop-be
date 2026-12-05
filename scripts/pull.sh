@@ -6,24 +6,16 @@
 # and restarts the service. Roughly 3 seconds of downtime; Restart=always in
 # the unit covers the gap.
 #
-# Usage, on the server:
-#   cd /srv/kitab/kitab-shop-be && ./scripts/pull.sh
+# Normally you do not run this: ./deploy/local/deploy.sh in the project folder
+# does the same job from your machine (deploy/server/deploy.sh on the VPS). This
+# is the manual fallback, on the server, as root:
+#   cd /root/srv/kitab-shop-be && ./scripts/pull.sh
 #
 # ── Git credentials ────────────────────────────────────────────────────────
 # This script does NOT contain a token, and no token should ever be committed
-# to this repo. Authenticate the box ONCE, as the kitab user, and git handles
-# every pull after that:
-#
-#   sudo -u kitab git config --global credential.helper store
-#   sudo -u kitab tee /home/kitab/.git-credentials >/dev/null <<'CRED'
-#   https://<username>:<token>@github.com
-#   CRED
-#   sudo chmod 600 /home/kitab/.git-credentials
-#
-# Use a FINE-GRAINED token limited to these two repositories with read-only
-# Contents access, or a per-repo read-only deploy key. A classic ghp_ token
-# grants write access to every repository on the account, which a deploy that
-# only ever pulls has no use for.
+# to this repo. The repo is public, so a pull needs no login. If it ever goes
+# private, ./deploy/local/deploy.sh hands the server a token for each run
+# (deploy/server/pull.sh --token-stdin) and nothing is stored on the box.
 #
 # ── Why this never runs `git clean`, `reset --hard` or `checkout .` ────────
 # uploads/ is tracked in this repo, and every image an admin uploads lands in
@@ -98,8 +90,9 @@ if git --no-pager diff --name-only "${BEFORE}..${AFTER}" 2>/dev/null | grep -q '
 fi
 
 step "Restarting ${SERVICE}"
-# PM2 if the process is registered there, systemd otherwise. Both exist on this
-# box: provision-vps.sh installs kitab-api.service, and PM2 was adopted later.
+# PM2 if the process is registered there, systemd otherwise. The live box runs
+# the API under PM2 (rivermossbooks-api); a box set up by provision-vps.sh has
+# the kitab-api systemd unit instead.
 # Restarting the wrong one leaves the old code serving traffic while the deploy
 # reports success, so this asks which is actually running the app.
 if command -v pm2 >/dev/null 2>&1 && pm2 describe "${SERVICE}" >/dev/null 2>&1; then
