@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import Product from "./Product.model.js";
 import productModel from "./Product.model.js";
-import { deleteImageAsset, saveImageAsset } from "../../utils/image-upload.js";
+import { deleteImageAsset, PRODUCT_IMAGE_SIZE, saveImageAsset } from "../../utils/image-upload.js";
 import {
   addDeliveryDays,
   attachReviewSummary,
@@ -175,8 +175,7 @@ export const CreateProduct = async (req, res) => {
       file: req.file,
       folder: "products",
       name,
-      width: 500,
-      height: 500,
+      ...PRODUCT_IMAGE_SIZE,
       quality: 80,
     });
 
@@ -887,8 +886,7 @@ export const UpdateProduct = async (req, res) => {
         file: req.file,
         folder: "products",
         name: name || product.name,
-        width: 500,
-        height: 500,
+        ...PRODUCT_IMAGE_SIZE,
         quality: 80,
       });
 

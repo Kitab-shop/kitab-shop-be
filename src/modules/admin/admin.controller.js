@@ -6,7 +6,7 @@ import Order from "../orders/Order.model.js";
 import { EXCLUDE_AWAITING_PAYMENT } from "../orders/order-visibility.js";
 import mongoose from "mongoose";
 import { VARIANT_MANAGED_STOCK_MESSAGE, hasVariantStock } from "../inventory/variant.service.js";
-import { saveImageAsset } from "../../utils/image-upload.js";
+import { PRODUCT_IMAGE_SIZE, saveImageAsset } from "../../utils/image-upload.js";
 import { buildSystemHealth } from "./system-health.service.js";
 import {
   ADMIN_PERMISSIONS,
@@ -646,8 +646,7 @@ export const UploadBulkProductImages = async (req, res) => {
         file,
         folder: "products",
         name: file.originalname.replace(/\.[^.]+$/, ""),
-        width: 500,
-        height: 500,
+        ...PRODUCT_IMAGE_SIZE,
         quality: 80,
       });
       images.push({ name: file.originalname, image: saved.image });

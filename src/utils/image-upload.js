@@ -19,6 +19,19 @@ export const slugify = (value = "image") => {
 };
 
 /**
+ * Size for a product's main picture: the whole image, never cropped, at most
+ * 1000 wide and 1500 tall (a book cover's 2:3 at the largest size the storefront
+ * shows), never enlarged. It used to be squeezed into a 500x500 square with
+ * fit "cover", which cut the top and bottom off every book cover.
+ */
+export const PRODUCT_IMAGE_SIZE = Object.freeze({
+  width: 1000,
+  height: 1500,
+  fit: "inside",
+  withoutEnlargement: true,
+});
+
+/**
  * Resize to webp and write under uploads/<folder>/.
  *
  * Returns `{ image, public_id }`. Both fields hold the same relative path
@@ -32,6 +45,7 @@ export const saveImageAsset = async ({
   width = 500,
   height = 500,
   fit = "cover",
+  withoutEnlargement = false,
   quality = 80,
 }) => {
   if (!file) return null;
@@ -42,7 +56,7 @@ export const saveImageAsset = async ({
   const absolutePath = join(uploadsRoot, resolveFolder(folder), fileName);
 
   const processedImage = await sharp(file.buffer)
-    .resize(width, height, { fit })
+    .resize(width, height, { fit, withoutEnlargement })
     .webp({ quality })
     .toBuffer();
 
