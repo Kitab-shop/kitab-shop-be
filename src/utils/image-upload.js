@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import sharp from "sharp";
@@ -51,7 +52,9 @@ export const saveImageAsset = async ({
   if (!file) return null;
 
   const slug = slugify(name);
-  const fileName = `${slug}-${Date.now()}.webp`;
+  // The random part keeps two pictures with the same name saved in the same
+  // millisecond (a bulk import copies several at once) from overwriting each other.
+  const fileName = `${slug}-${Date.now()}-${randomBytes(3).toString("hex")}.webp`;
   const publicPath = toPublicPath(folder, fileName);
   const absolutePath = join(uploadsRoot, resolveFolder(folder), fileName);
 

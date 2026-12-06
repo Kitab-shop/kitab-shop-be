@@ -16,13 +16,22 @@ import {
 } from "../../config/admin-permissions.config.js";
 import { createAuditLog } from "../audit/audit-log.js";
 import {
+  MAX_BULK_GALLERY_IMAGES,
+  canonicalizeBulkRow,
   formatAdminUser,
   isAcceptableImageUrl,
   normalizeBulkProduct,
   parseBulkBoolean,
+  parseBulkNumber,
+  parseImageCellList,
   sendCsv,
   setUserActiveStatus,
 } from "./admin-response.service.js";
+import {
+  discardUnusedProductImages,
+  isExternalImageLink,
+  localizeRemoteImages,
+} from "./bulk-images.service.js";
 import {
   buildDashboardData,
   buildSalesReportData,
@@ -324,6 +333,7 @@ const BULK_IMPORT_FIELD_HINTS = {
   stock: "stock must be a whole number of 0 or more",
   producthightlight: "producthightlight (a short highlight/USP for the product) is required",
   image: "image must be the file name of a picture you selected (e.g. rivers-daughter.jpg) or a direct picture link starting with https://",
+  images: `images must list extra pictures separated by | (e.g. back.jpg | inside.jpg) — each one a picture you selected or a link starting with https://, at most ${MAX_BULK_GALLERY_IMAGES}`,
   publicationYear: "publicationYear must be a year, e.g. 2025",
 };
 
@@ -366,7 +376,7 @@ const bulkRowProductId = (item) => String(item.id || item._id || item.productId 
  * Turns one sheet row that names an existing product into an updateOne, or a
  * row error. Returns {} when the row asks for no change at all.
  */
-const buildBulkProductUpdate = ({ item, product, productId, stored, seenIds, imageOk }) => {
+const buildBulkProductUpdate = ({ item, product, productId, stored, seenIds, imageOk, freshLinks }) => {
   if (!stored) {
     return {
       error: {
@@ -407,6 +417,18 @@ const buildBulkProductUpdate = ({ item, product, productId, stored, seenIds, ima
     if ($set.image === stored.image) delete $set.image;
     else if (!imageOk($set.image)) refuse("image");
   }
+
+  // The gallery column replaces the pictures after the cover. Blank keeps them.
+  // Pictures the product already has are not re-checked, for the same reason
+  // as the cover above.
+  const storedImages = new Set([stored.image, ...(stored.images || [])]);
+  let gallery = null;
+  if (hasFilledCell(item, ["images"])) {
+    const cover = $set.image || stored.image;
+    gallery = parseImageCellList(item.images).filter((extra) => extra !== cover);
+    if (gallery.length > MAX_BULK_GALLERY_IMAGES) refuse("images");
+    else if (gallery.some((extra) => !storedImages.has(extra) && !imageOk(extra))) refuse("images");
+  }
   if ("stock" in $set) {
     if (!Number.isInteger($set.stock) || $set.stock < 0) {
       refuse("stock");
@@ -441,19 +463,36 @@ const buildBulkProductUpdate = ({ item, product, productId, stored, seenIds, ima
     if (String(stored[field] ?? "") === String($set[field] ?? "")) delete $set[field];
   }
 
-  if ($set.image) {
-    // Same shape as mergePrimaryImage in product.controller.js: the new picture
-    // becomes the primary, the rest of the gallery is kept.
-    $set.images = [$set.image, ...(stored.images || []).slice(1).filter((image) => image !== $set.image)];
+  if ($set.image || gallery) {
+    // Same shape as mergePrimaryImage in product.controller.js: the cover
+    // leads, then the gallery — the sheet's, or the one already stored.
+    const cover = $set.image || stored.image;
+    const extras = gallery ?? (stored.images || []).slice(1);
+    const images = [cover, ...extras.filter((image) => image !== cover)].filter(Boolean);
+    if (JSON.stringify(images) !== JSON.stringify(stored.images || [])) $set.images = images;
+  }
+
+  // Links this row adds — not ones the product already had, so re-importing an
+  // export never re-downloads a catalogue's worth of old links.
+  for (const image of [$set.image, ...($set.images || [])]) {
+    if (image && !storedImages.has(image) && isExternalImageLink(image)) freshLinks.add(image);
   }
 
   if (Object.keys($set).length === 0) return {};
   return { update: { updateOne: { filter: { _id: productId }, update: { $set } } } };
 };
 
+// Linked pictures are copied to the shop's own storage during an import. Off
+// only for test runs that must not reach the internet.
+const copyLinkedPictures = () => process.env.BULK_IMPORT_COPY_LINKS !== "false";
+
 export const BulkImportProducts = async (req, res) => {
+  // Pictures this request downloaded; deleted again if the save fails.
+  let copiedPictures = [];
   try {
-    const products = Array.isArray(req.body?.products) ? req.body.products : [];
+    // Headers as people type them ("Price", "Category ID") are renamed to the
+    // columns read below before anything else looks at the row.
+    const products = Array.isArray(req.body?.products) ? req.body.products.map(canonicalizeBulkRow) : [];
     if (products.length === 0) {
       return res.status(400).json({ success: false, message: "Products array is required" });
     }
@@ -488,6 +527,7 @@ export const BulkImportProducts = async (req, res) => {
       : [];
     const storedById = new Map(targets.map((product) => [String(product._id), product]));
     const seenIds = new Set();
+    const freshLinks = new Set();
 
     const errors = [];
     const payload = [];
@@ -509,6 +549,7 @@ export const BulkImportProducts = async (req, res) => {
           stored: storedById.get(productId),
           seenIds,
           imageOk,
+          freshLinks,
         });
         if (result.error) errors.push({ row, ...result.error });
         else if (result.update) updates.push(result.update);
@@ -526,6 +567,10 @@ export const BulkImportProducts = async (req, res) => {
       if (!Number.isInteger(product.stock) || product.stock < 0) missing.push("stock");
       if (!product.producthightlight) missing.push("producthightlight");
       if (!imageOk(product.image)) missing.push("image");
+      const gallery = product.images.slice(1);
+      if (gallery.length > MAX_BULK_GALLERY_IMAGES || gallery.some((extra) => !imageOk(extra))) {
+        missing.push("images");
+      }
 
       // Parity with CreateProduct, which refuses this outright. Without the same
       // check here, bulk import was an open door to the exact bad data the
@@ -550,6 +595,7 @@ export const BulkImportProducts = async (req, res) => {
         // Without this they land with an empty slug, so the sitemap lists them
         // less readably than anything added through the admin form.
         payload.push({ ...product, ...buildSeoFields({ name: product.name }) });
+        product.images.filter(isExternalImageLink).forEach((link) => freshLinks.add(link));
       }
     });
 
@@ -571,6 +617,26 @@ export const BulkImportProducts = async (req, res) => {
       });
     }
 
+    // Copy linked pictures to our own storage now that the file has passed
+    // every check. A link that cannot be copied stays a link and is reported.
+    let linkedPictures = [];
+    if (freshLinks.size > 0 && copyLinkedPictures()) {
+      const { stored, failed } = await localizeRemoteImages([...freshLinks]);
+      copiedPictures = [...stored.values()];
+      linkedPictures = failed;
+      const local = (image) => stored.get(image) || image;
+      for (const product of payload) {
+        product.image = local(product.image);
+        product.images = product.images.map(local);
+      }
+      for (const { updateOne } of updates) {
+        const { $set } = updateOne.update;
+        if ($set.image) $set.image = local($set.image);
+        if ($set.images) $set.images = $set.images.map(local);
+      }
+    }
+    const discardCopies = () => discardUnusedProductImages(copiedPictures).catch(() => {});
+
     let modifiedCount = 0;
     if (updates.length > 0) {
       try {
@@ -578,6 +644,7 @@ export const BulkImportProducts = async (req, res) => {
         modifiedCount = result.modifiedCount;
       } catch (bulkError) {
         invalidateCatalogueCache();
+        await discardCopies();
         return res.status(207).json({
           success: false,
           message: `Updating existing products stopped with an error, so no new products were added: ${bulkError.message}`,
@@ -593,6 +660,7 @@ export const BulkImportProducts = async (req, res) => {
         created = await Product.insertMany(payload, { ordered: false });
       } catch (bulkError) {
         invalidateCatalogueCache();
+        await discardCopies();
         const insertedCount = bulkError.insertedDocs?.length || bulkError.result?.insertedCount || 0;
         return res.status(207).json({
           success: false,
@@ -608,7 +676,7 @@ export const BulkImportProducts = async (req, res) => {
       admin: req.user?.id,
       action: "BULK_IMPORT_PRODUCTS",
       module: "PRODUCT",
-      description: `Bulk import: ${created.length} added, ${modifiedCount} updated`,
+      description: `Bulk import: ${created.length} added, ${modifiedCount} updated, ${copiedPictures.length} linked picture(s) copied`,
       req,
     });
 
@@ -621,9 +689,12 @@ export const BulkImportProducts = async (req, res) => {
       // Rows that named a product but changed nothing — re-importing a whole
       // export where only a few rows were edited is the normal case.
       unchanged: updateRowCount - modifiedCount,
+      // Links that could not be copied and are still shown from their own site.
+      linkedPictures,
       data: created,
     });
   } catch (error) {
+    await discardUnusedProductImages(copiedPictures).catch(() => {});
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -671,6 +742,28 @@ export const UploadBulkProductImages = async (req, res) => {
   return res.status(201).json({ success: true, images });
 };
 
+// The admin page calls this when an import fails after its pictures were
+// uploaded, so they do not sit on disk unused. Only pictures no product uses,
+// uploaded in the last few hours, are deleted (see discardUnusedProductImages).
+export const DiscardBulkProductImages = async (req, res) => {
+  try {
+    const images = Array.isArray(req.body?.images) ? req.body.images.slice(0, 1000) : [];
+    const removed = await discardUnusedProductImages(images);
+    if (removed.length > 0) {
+      await createAuditLog({
+        admin: req.user?.id,
+        action: "BULK_DISCARD_PRODUCT_IMAGES",
+        module: "PRODUCT",
+        description: `Removed ${removed.length} unused picture(s) left by a failed bulk import`,
+        req,
+      });
+    }
+    return res.status(200).json({ success: true, removed: removed.length });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 export const ExportProducts = async (req, res) => {
   try {
     const products = await Product.find()
@@ -683,7 +776,7 @@ export const ExportProducts = async (req, res) => {
     // instead of failing on every row (category_id here is the category's
     // name, which Import also accepts — no one has to look up a raw id).
     const rows = [
-      ["id", "name", "description", "price", "mrp", "category_id", "brand", "author", "authorBio", "publisher", "isbn", "language", "pages", "edition", "publicationYear", "stock", "producthightlight", "image", "bestseller", "createdAt"],
+      ["id", "name", "description", "price", "mrp", "category_id", "brand", "author", "authorBio", "publisher", "isbn", "language", "pages", "edition", "publicationYear", "stock", "producthightlight", "image", "images", "size", "bestseller", "createdAt"],
       ...products.map((product) => [
         product._id,
         product.name,
@@ -703,6 +796,9 @@ export const ExportProducts = async (req, res) => {
         product.stock,
         product.producthightlight,
         product.image,
+        // The gallery after the cover, in the "|"-separated form Import reads.
+        (product.images || []).filter((image) => image && image !== product.image).join(" | "),
+        product.size || "",
         product.bestseller,
         product.createdAt?.toISOString?.() || "",
       ]),
@@ -742,22 +838,27 @@ export const BulkUpdateProducts = async (req, res) => {
     const stockSkipped = [];
     const priceRejected = [];
 
+    // The admin form sends "" for a box left empty. That means "no change" —
+    // it used to become Number("") = 0, so leaving price empty while editing
+    // stock set the price to ₹0.
+    const given = (value) => value !== undefined && value !== null && String(value).trim() !== "";
+
     const operations = [];
     for (const item of updates) {
       const productId = item.productId || item._id || item.id;
       if (!mongoose.Types.ObjectId.isValid(productId)) continue;
 
       const $set = {};
-      if (item.price !== undefined) {
-        const price = Number(item.price);
+      if (given(item.price)) {
+        const price = parseBulkNumber(item.price);
         if (Number.isFinite(price) && price >= 0) $set.price = price;
       }
-      if (item.mrp !== undefined) {
-        const mrp = Number(item.mrp);
+      if (given(item.mrp)) {
+        const mrp = parseBulkNumber(item.mrp);
         if (Number.isFinite(mrp) && mrp >= 0) $set.mrp = mrp;
       }
-      if (item.stock !== undefined) {
-        const stock = Number(item.stock);
+      if (given(item.stock)) {
+        const stock = parseBulkNumber(item.stock);
         // Reported back rather than dropped quietly: the caller asked for something
         // that cannot be honoured, and a silent skip inside a bulk result looks
         // identical to success.
@@ -767,7 +868,7 @@ export const BulkUpdateProducts = async (req, res) => {
           $set.stock = stock;
         }
       }
-      if (item.bestseller !== undefined) $set.bestseller = parseBulkBoolean(item.bestseller);
+      if (given(item.bestseller)) $set.bestseller = parseBulkBoolean(item.bestseller);
 
       // The same price <= mrp rule CreateProduct and UpdateProduct enforce, and
       // for the same reason: selling above the printed MRP is not merely a

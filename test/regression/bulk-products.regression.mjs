@@ -26,11 +26,20 @@
  * 7. Export had no authorBio column, so a round trip lost every bio.
  * 8. Pictures are uploaded as files before the import; a dry run validates the
  *    sheet first so a bad file never leaves orphaned pictures behind.
+ * 9. Headers typed as "Price" or "Category ID", and prices written "₹1,299",
+ *    failed every row. A blank price became ₹0.
+ * 10. Only the cover could be imported; the gallery column carries the rest,
+ *     and round-trips through Export.
+ * 11. Pictures uploaded for an import that then failed stayed on disk forever.
+ * 12. Bulk Price And Stock Edits turned a box left empty into 0.
  *
  * Run with `npm run test:bulk-products` (or `npm test` for everything).
  */
 process.env.NOTIFICATIONS_ENABLED = "false";
 process.env.SHIPROCKET_ENABLED = "false";
+// Fixture rows use https://example.test links; copying them would only fail
+// slowly. The copy step itself is covered by test/unit/bulk-import.test.js.
+process.env.BULK_IMPORT_COPY_LINKS = "false";
 
 import { existsSync } from "node:fs";
 import mongoose from "mongoose";
@@ -42,7 +51,7 @@ await connect();
 
 const ProductModel = (await import("../../src/modules/products/Product.model.js")).default;
 const CategoryModel = (await import("../../src/modules/categories/Category.model.js")).default;
-const { BulkImportProducts, BulkUpdateProducts, ExportProducts, UploadBulkProductImages } = await import(
+const { BulkImportProducts, BulkUpdateProducts, DiscardBulkProductImages, ExportProducts, UploadBulkProductImages } = await import(
   "../../src/modules/admin/admin.controller.js"
 );
 const { deleteImageAsset } = await import("../../src/utils/image-upload.js");
@@ -69,7 +78,8 @@ const call = async (handler, body, extra = {}) => {
 
 // Minimal CSV reader for the export (quoted fields, embedded commas/newlines) —
 // the same rules as the admin page's parseCsv.
-const parseCsv = (text) => {
+const parseCsv = (raw) => {
+  const text = raw.replace(/^\uFEFF/, "");
   const rows = [];
   let row = [];
   let cell = "";
@@ -351,6 +361,116 @@ try {
   const recovered = await ProductModel.findById(roundTrip._id).lean();
   ok("updated product's cover replaced", recovered.image === uploaded?.image, recovered.image);
   ok("and it leads the gallery", recovered.images?.[0] === uploaded?.image, recovered.images);
+
+  // ═══ export encoding ══════════════════════════════════════════════════════
+  section("Exported CSV starts with the UTF-8 mark so Excel shows Hindi and ₹ correctly");
+  out = await call(ExportProducts, {});
+  ok("starts with the byte-order mark", out.sent?.startsWith("\uFEFF"), JSON.stringify(out.sent?.slice(0, 5)));
+
+  // ═══ headers and number formats ═══════════════════════════════════════════
+  section("Headers typed as people type them, and prices with ₹ and commas");
+  out = await call(BulkImportProducts, {
+    products: [{
+      Name: `${MARKER} Friendly Headers`,
+      Description: "bulk fixture",
+      Price: "₹1,299",
+      MRP: "Rs. 1,499",
+      Category: category.name.toUpperCase(),
+      Brand: "Fixture Press",
+      Stock: "1,200",
+      Highlight: "fixture",
+      Image: "https://example.test/friendly.jpg",
+      "Publication Year": "2025",
+    }],
+  });
+  ok("import succeeds", out.statusCode === 201, `${out.statusCode}: ${JSON.stringify(out.body?.errors || out.body?.message)}`);
+  const friendly = await ProductModel.findOne({ name: `${MARKER} Friendly Headers` }).lean();
+  ok("price read from ₹1,299", friendly?.price === 1299, friendly?.price);
+  ok("mrp read from Rs. 1,499", friendly?.mrp === 1499, friendly?.mrp);
+  ok("stock read from 1,200", friendly?.stock === 1200, friendly?.stock);
+  ok("category matched from a 'Category' header", String(friendly?.category_id) === String(category._id), friendly?.category_id);
+  ok("publication year read", friendly?.publicationYear === 2025, friendly?.publicationYear);
+
+  section("A blank price on a new row is refused instead of becoming ₹0");
+  out = await call(BulkImportProducts, {
+    products: [row({ name: `${MARKER} No Price`, category_id: String(category._id), price: "" })],
+  });
+  ok("refused on the price column", out.statusCode === 400 && out.body?.errors?.[0]?.fields?.includes("price"), out.body?.errors);
+
+  // ═══ gallery ══════════════════════════════════════════════════════════════
+  section("The images column adds gallery pictures after the cover");
+  out = await call(BulkImportProducts, {
+    products: [row({
+      name: `${MARKER} Gallery`,
+      category_id: String(category._id),
+      image: "https://example.test/front.jpg",
+      images: "https://example.test/back.jpg | https://example.test/front.jpg",
+    })],
+  });
+  ok("import succeeds", out.statusCode === 201, `${out.statusCode}: ${out.body?.message}`);
+  const galleryProduct = await ProductModel.findOne({ name: `${MARKER} Gallery` }).lean();
+  ok(
+    "cover first, gallery after, no repeat",
+    JSON.stringify(galleryProduct?.images) === JSON.stringify(["https://example.test/front.jpg", "https://example.test/back.jpg"]),
+    galleryProduct?.images,
+  );
+
+  const galleryRow = await exportedRowFor(`${MARKER} Gallery`);
+  ok("export lists the gallery without the cover", galleryRow?.images === "https://example.test/back.jpg", galleryRow?.images);
+  ok("export carries size", galleryRow?.size === "Standard", galleryRow?.size);
+  out = await call(BulkImportProducts, { products: [galleryRow] });
+  ok("re-importing it changes nothing", out.body?.updated === 0 && out.body?.unchanged === 1, out.body?.message);
+
+  out = await call(BulkImportProducts, {
+    products: [{ id: String(galleryProduct._id), images: "https://example.test/inside.jpg" }],
+  });
+  const regallery = await ProductModel.findById(galleryProduct._id).lean();
+  ok(
+    "an update row replaces the gallery and keeps the cover",
+    JSON.stringify(regallery.images) === JSON.stringify(["https://example.test/front.jpg", "https://example.test/inside.jpg"]),
+    regallery.images,
+  );
+
+  out = await call(BulkImportProducts, {
+    products: [{ id: String(galleryProduct._id), images: "http://example.test/plain.jpg" }],
+  });
+  ok("an http:// gallery link is refused", out.statusCode === 400 && out.body?.errors?.[0]?.fields?.includes("images"), out.body?.errors);
+  out = await call(BulkImportProducts, {
+    products: [{
+      id: String(galleryProduct._id),
+      images: Array.from({ length: 11 }, (_, i) => `https://example.test/g${i}.jpg`).join(" | "),
+    }],
+  });
+  ok("more than 10 gallery pictures are refused", out.statusCode === 400 && out.body?.errors?.[0]?.fields?.includes("images"), out.body?.errors);
+
+  out = await call(BulkImportProducts, {
+    products: [row({ name: `${MARKER} Dry Gallery`, category_id: String(category._id), image: "front.jpg", images: "Back.JPG" })],
+    dryRun: true,
+    uploadNames: ["front.jpg", "back.jpg"],
+  });
+  ok("a dry run accepts selected gallery file names", out.statusCode === 200, `${out.statusCode}: ${JSON.stringify(out.body?.errors)}`);
+
+  // ═══ discarding unused uploads ════════════════════════════════════════════
+  section("Pictures left by a failed import are removed; pictures in use are kept");
+  out = await call(UploadBulkProductImages, {}, {
+    files: [{ originalname: "unused.png", mimetype: "image/png", buffer: png, size: png.length }],
+  });
+  const unused = out.body?.images?.[0]?.image;
+  if (unused) trashImages.push(unused);
+  out = await call(DiscardBulkProductImages, { images: [unused, uploaded?.image, "/uploads/products/../../etc/passwd"] });
+  ok("exactly the unused picture is removed", out.body?.removed === 1, out.body);
+  ok("its file is gone", Boolean(unused) && !existsSync(resolveStoragePath(unused)));
+  ok("the picture a product uses is still there", Boolean(uploaded?.image) && existsSync(resolveStoragePath(uploaded.image)));
+
+  // ═══ manual bulk edits ════════════════════════════════════════════════════
+  section("Bulk Price And Stock Edits: a box left empty changes nothing");
+  out = await call(BulkUpdateProducts, {
+    updates: [{ productId: String(target._id), price: "", mrp: "", stock: "7" }],
+  });
+  const afterBlanks = await ProductModel.findById(target._id).lean();
+  ok("stock applied", afterBlanks.stock === 7, afterBlanks.stock);
+  ok("price kept, not set to 0", afterBlanks.price === 450, afterBlanks.price);
+  ok("mrp kept", afterBlanks.mrp === 500, afterBlanks.mrp);
 } finally {
   for (const stored of trashImages) await deleteImageAsset(stored);
   if (trash.length > 0) await ProductModel.deleteMany({ _id: { $in: trash } });

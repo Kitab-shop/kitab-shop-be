@@ -3,6 +3,7 @@ import {
   BlockUser,
   BulkImportProducts,
   BulkUpdateProducts,
+  DiscardBulkProductImages,
   ExportProducts,
   UploadBulkProductImages,
   GetAdminPermissions,
@@ -130,6 +131,7 @@ const bulkImageUpload = (req, res, next) =>
 router.post("/products/bulk-import", isAdmin, requirePermission(ADMIN_PERMISSIONS.PRODUCTS_BULK), BulkImportProducts);
 router.patch("/products/bulk-update", isAdmin, requirePermission(ADMIN_PERMISSIONS.PRODUCTS_BULK), BulkUpdateProducts);
 router.post("/products/bulk-images", isAdmin, requirePermission(ADMIN_PERMISSIONS.PRODUCTS_BULK), bulkImageUpload, UploadBulkProductImages);
+router.post("/products/bulk-images/discard", isAdmin, requirePermission(ADMIN_PERMISSIONS.PRODUCTS_BULK), DiscardBulkProductImages);
 router.get("/products/export", isAdmin, requirePermission(ADMIN_PERMISSIONS.PRODUCTS_BULK), ExportProducts);
 router.get("/reports/sales", isAdmin, requirePermission(ADMIN_PERMISSIONS.REPORTS_READ), GetSalesReport);
 // Read-only. Same permission as other financial reporting; nothing here mutates an order.

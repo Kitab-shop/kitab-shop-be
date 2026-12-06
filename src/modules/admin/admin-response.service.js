@@ -12,11 +12,18 @@ import {
 
 export const escapeCsv = (value) => {
   const text = String(value ?? "");
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
+// Every CSV starts with a UTF-8 byte-order mark. Without it, Excel on Windows
+// opens the file in the local code page and shows Devanagari names and the ₹
+// sign as junk; an admin who then saves and re-imports writes that junk back
+// over the real text. Google Sheets, LibreOffice and the bulk importer all
+// ignore the mark.
+export const CSV_BOM = "﻿";
+
 export const sendCsv = (res, filename, rows) => {
-  const csv = rows.map((row) => row.map(escapeCsv).join(",")).join("\n");
+  const csv = CSV_BOM + rows.map((row) => row.map(escapeCsv).join(",")).join("\n");
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   return res.status(200).send(csv);
@@ -125,6 +132,85 @@ export const parseBulkBoolean = (value) =>
 export const isAcceptableImageUrl = (value) =>
   /^https:\/\/\S+$/i.test(String(value || "")) || String(value || "").startsWith("/uploads/");
 
+// Spreadsheet headers are typed by people: "Price", "Category ID", "Publication
+// Year", "_id". Each header is reduced to lower-case letters and digits and
+// looked up here, so any of those spellings lands on the field the importer
+// reads. A header that matches nothing is passed through unchanged.
+// Keep in step with BULK_COLUMN_ALIASES in the admin page
+// (kitab-shop-fe/src/features/admin-operations/adminOperations.helpers.js).
+const BULK_COLUMN_ALIASES = {
+  id: "id",
+  productid: "id",
+  name: "name",
+  description: "description",
+  price: "price",
+  mrp: "mrp",
+  categoryid: "category_id",
+  category: "category_id",
+  brand: "brand",
+  author: "author",
+  authorbio: "authorBio",
+  publisher: "publisher",
+  isbn: "isbn",
+  language: "language",
+  pages: "pages",
+  edition: "edition",
+  publicationyear: "publicationYear",
+  stock: "stock",
+  producthightlight: "producthightlight",
+  producthighlight: "producthightlight",
+  highlight: "producthightlight",
+  image: "image",
+  images: "images",
+  gallery: "images",
+  galleryimages: "images",
+  size: "size",
+  bestseller: "bestseller",
+  createdat: "createdAt",
+};
+
+export const canonicalBulkColumn = (header) =>
+  BULK_COLUMN_ALIASES[String(header ?? "").toLowerCase().replace(/[^a-z0-9]/g, "")] || String(header ?? "").trim();
+
+/**
+ * Renames a row's keys to the importer's column names. When two headers map to
+ * the same column ("category" and "category_id"), the first filled-in one wins,
+ * so an empty duplicate column cannot blank out a real value.
+ */
+export const canonicalizeBulkRow = (item = {}) => {
+  const row = {};
+  for (const [key, value] of Object.entries(item || {})) {
+    const column = canonicalBulkColumn(key);
+    const filled = String(value ?? "").trim() !== "";
+    if (!(column in row) || (filled && String(row[column] ?? "").trim() === "")) row[column] = value;
+  }
+  return row;
+};
+
+/**
+ * A number typed the way a person, or Excel's currency format, writes it:
+ * "₹1,299", "Rs. 499", "1,00,000", " 25 ". Blank is NaN, never 0 — a blank
+ * price used to become a free book.
+ */
+export const parseBulkNumber = (value) => {
+  if (typeof value === "number") return value;
+  const text = String(value ?? "")
+    .trim()
+    .replace(/^(₹|rs\.?|inr)\s*/i, "")
+    .replace(/[,\s]/g, "");
+  return text === "" ? Number.NaN : Number(text);
+};
+
+// The gallery column lists extra pictures after the cover. Separated by "|" or
+// a line break, never a comma: picture links (Cloudinary's w_400,h_600 and the
+// like) contain commas.
+export const MAX_BULK_GALLERY_IMAGES = 10;
+
+export const parseImageCellList = (value) => {
+  const items = Array.isArray(value) ? value : String(value ?? "").split(/[|\r\n]+/);
+  return [...new Set(items.map((item) => String(item ?? "").trim()).filter(Boolean))];
+};
+
 // Bulk-import CSVs are filled in by non-technical admins who have no way to
 // look up a category's raw Mongo ObjectId, so a plain category name (matched
 // case-insensitively against categoryIdByName) is accepted alongside an id.
@@ -137,17 +223,23 @@ export const normalizeBulkProduct = (item = {}, categoryIdByName = new Map()) =>
     ? rawCategory
     : categoryIdByName.get(rawCategory.toLowerCase()) || "";
 
+  const price = parseBulkNumber(item.price);
+  const image = String(item.image || "").trim();
+
   return {
     name: String(item.name || "").trim(),
     description: String(item.description || "").trim(),
-    price: Number(item.price),
-    mrp: item.mrp === undefined || item.mrp === "" ? Number(item.price) : Number(item.mrp),
+    price,
+    mrp: String(item.mrp ?? "").trim() === "" ? price : parseBulkNumber(item.mrp),
     category_id,
-    size: item.size || "Standard",
+    size: String(item.size || "").trim() || "Standard",
     brand: String(item.brand || "").trim() || String(item.publisher || "").trim(),
-    stock: Number(item.stock || 0),
+    stock: String(item.stock ?? "").trim() === "" ? 0 : parseBulkNumber(item.stock),
     producthightlight: String(item.producthightlight || item.highlight || "").trim(),
-    image: String(item.image || "").trim(),
+    image,
+    // The cover leads the gallery, as mergePrimaryImage arranges it for a
+    // product created through the form.
+    images: [image, ...parseImageCellList(item.images).filter((extra) => extra !== image)].filter(Boolean),
     public_id: item.public_id || "",
     bestseller: parseBulkBoolean(item.bestseller),
     // Book columns — all optional; the Product model mirrors publisher into
@@ -161,12 +253,11 @@ export const normalizeBulkProduct = (item = {}, categoryIdByName = new Map()) =>
     publisher: String(item.publisher || "").trim(),
     isbn: String(item.isbn || "").trim(),
     language: String(item.language || "").trim() || "English",
-    pages: Math.max(0, Number(item.pages) || 0),
+    pages: Math.max(0, parseBulkNumber(item.pages) || 0),
     edition: String(item.edition || "").trim(),
-    publicationYear:
-      item.publicationYear === undefined || item.publicationYear === "" || !Number.isFinite(Number(item.publicationYear))
-        ? null
-        : Number(item.publicationYear),
+    publicationYear: Number.isFinite(parseBulkNumber(item.publicationYear))
+      ? parseBulkNumber(item.publicationYear)
+      : null,
   };
 };
 
