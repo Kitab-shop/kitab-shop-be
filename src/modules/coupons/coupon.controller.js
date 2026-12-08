@@ -1,3 +1,4 @@
+import { productCategoryIds } from "../products/product-category.js";
 import mongoose from "mongoose";
 import CouponModel from "./coupon.model.js";
 import OrderModel from "../orders/Order.model.js";
@@ -517,12 +518,11 @@ export const GetAvailableCoupons = async (req, res) => {
     const productsInCart =
       productIds.length > 0
         ? await ProductModel.find({ _id: { $in: productIds } })
-            .select("category_id")
+            .select("category_id extra_category_ids")
             .lean()
         : [];
-    const categoryIds = [
-      ...new Set(productsInCart.map((product) => String(product.category_id)).filter(Boolean)),
-    ];
+    // A category coupon fits a book listed under that category as its main one or an extra one.
+    const categoryIds = [...new Set(productsInCart.flatMap((product) => productCategoryIds(product)))];
 
     const filter = {
       isActive: true,

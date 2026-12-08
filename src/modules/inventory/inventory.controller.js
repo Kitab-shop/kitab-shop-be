@@ -1,3 +1,4 @@
+import { productCategoryIds } from "../products/product-category.js";
 import InventoryModel from "./inventory.model.js";
 import InventorySetting from "./InventorySetting.model.js";
 import ProductModel from "../products/Product.model.js";
@@ -176,7 +177,7 @@ export const GetAllInventory = async (req, res) => {
     let inventory = await InventoryModel.find()
       .populate({
         path: "product_id",
-        select: "name category_id image brand",
+        select: "name category_id extra_category_ids image brand",
         populate: { path: "category_id", select: "name" },
       })
       .sort({ updatedAt: -1 })
@@ -193,7 +194,7 @@ export const GetAllInventory = async (req, res) => {
 
     if (category_id) {
       inventory = inventory.filter(
-        (item) => String(item.product_id.category_id?._id) === category_id,
+        (item) => productCategoryIds(item.product_id).includes(String(category_id)),
       );
     }
 

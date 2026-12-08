@@ -4,6 +4,7 @@ import CouponRedemption from "./coupon-redemption.model.js";
 import OrderModel from "../orders/Order.model.js";
 import { EXCLUDE_AWAITING_PAYMENT } from "../orders/order-visibility.js";
 import ProductModel from "../products/Product.model.js";
+import { inCategory } from "../products/product-category.js";
 import { effectiveUnitPrice, findVariant, variantKeyFrom } from "../inventory/variant.service.js";
 
 export const normalizeCouponId = (couponId = "") =>
@@ -291,7 +292,8 @@ export const calculateCouponDiscount = async ({
     productFilter._id = coupon.product_id;
   }
   if (targetType === "category") {
-    productFilter.category_id = coupon.category_id;
+    // Main category or an extra one (see products/product-category.js).
+    Object.assign(productFilter, inCategory(coupon.category_id));
   }
 
   // `variants` is loaded because a variant carries its own price, and the discount

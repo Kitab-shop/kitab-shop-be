@@ -12,6 +12,7 @@
  * "pages"). This stays on regex rather than a `$text` index: `$text` cannot do
  * prefix matching, and it tokenises a hyphenated ISBN into fragments.
  */
+import { productCategoryIds } from "./product-category.js";
 import CategoryModel from "../categories/Category.model.js";
 import { escapeRegex, normalizeSearchText } from "./product-query.service.js";
 
@@ -140,7 +141,7 @@ const tokenClause = (token, { categoryIdsByToken, years }) => {
   const regex = { $regex: wordStartSource(token), $options: "i" };
   const or = TOKEN_FIELDS.map((field) => ({ [field]: regex }));
   const categoryIds = categoryIdsByToken?.get(token);
-  if (categoryIds?.size) or.push({ category_id: { $in: [...categoryIds] } });
+  if (categoryIds?.size) or.push({ category_id: { $in: [...categoryIds] } }, { extra_category_ids: { $in: [...categoryIds] } });
   if (/^\d{4}$/.test(token) && years.includes(Number(token))) {
     or.push({ publicationYear: Number(token) });
   }
@@ -177,7 +178,7 @@ export const buildAnyTokenFilter = (parsed, { categoryIdsByToken } = {}) => {
 
 /** Fields the scorer reads. Ranking runs on this projection, not on whole documents. */
 export const SEARCH_RANKING_FIELDS =
-  "name author publisher brand isbn variants.sku producthightlight description metaKeywords language edition publicationYear category_id bestseller viewCount createdAt";
+  "name author publisher brand isbn variants.sku producthightlight description metaKeywords language edition publicationYear category_id extra_category_ids bestseller viewCount createdAt";
 
 /**
  * Category ids whose name has a word starting with each query word. The
@@ -218,7 +219,8 @@ const CATEGORY_WEIGHT = 15;
 const YEAR_WEIGHT = 10;
 const WHOLE_WORD_BONUS = 5;
 
-const productCategoryId = (product) => String(product.category_id?._id ?? product.category_id ?? "");
+// Main category and any extra ones: a book listed under Pediatrics matches "pediatrics".
+const productCategoryIdList = (product) => productCategoryIds(product);
 
 const productIsbns = (product) =>
   [product.isbn, ...(product.variants || []).map((variant) => variant?.sku)]
@@ -271,7 +273,7 @@ export const scoreProduct = (parsed, product = {}, { categoryIdsByToken } = {}) 
     }
   }
 
-  const categoryId = productCategoryId(product);
+  const categoryIds = productCategoryIdList(product);
   let matched = 0;
   for (const token of parsed.tokens) {
     const regex = wordStartRegex(token);
@@ -285,7 +287,7 @@ export const scoreProduct = (parsed, product = {}, { categoryIdsByToken } = {}) 
       tokenBest = weight + (wholeWord.test(value) ? WHOLE_WORD_BONUS : 0);
       tokenField = field;
     }
-    if (tokenBest < CATEGORY_WEIGHT && categoryIdsByToken?.get(token)?.has(categoryId)) {
+    if (tokenBest < CATEGORY_WEIGHT && categoryIds.some((id) => categoryIdsByToken?.get(token)?.has(id))) {
       tokenBest = CATEGORY_WEIGHT;
       tokenField = "category";
     }

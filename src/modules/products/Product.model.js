@@ -8,6 +8,16 @@ const productSchema = new mango.Schema(
       index: true,
     },
 
+    // Further categories the book is also listed under (e.g. Academic + Pediatrics).
+    // category_id stays the book's main category — breadcrumbs, reports, sales by
+    // category and everything else that needs ONE category keep using it — while
+    // "the books in category X" (category pages, search filters, category coupons,
+    // the home page) means category_id = X OR X in this list. See inCategory().
+    extra_category_ids: {
+      type: [{ type: mango.Schema.Types.ObjectId, ref: "Category" }],
+      default: [],
+    },
+
     name: {
       type: String,
       required: true,
@@ -303,6 +313,7 @@ productSchema.pre("validate", function () {
 });
 
 productSchema.index({ bestseller: 1, category_id: 1 });
+productSchema.index({ extra_category_ids: 1 });
 // Matches the sort patterns actually used in product.controller.js — without
 // these, both the default "relevance" search sort and the autocomplete /
 // fuzzy-fallback candidate sort fall back to an in-memory sort after a full

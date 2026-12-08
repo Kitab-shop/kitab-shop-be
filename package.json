@@ -61,6 +61,7 @@
     "test:coupon-dates": "node test/regression/coupon-dates.regression.mjs",
     "test:catalogue-scale": "node test/regression/catalogue-scale.regression.mjs",
     "test:bulk-products": "node test/regression/bulk-products.regression.mjs",
+    "test:extra-categories": "node test/regression/extra-categories.regression.mjs",
     "test:partial-cancel-guard": "node test/regression/partial-cancel-guard.regression.mjs",
     "test:late-capture-cancelled": "node test/regression/late-capture-cancelled.regression.mjs",
     "test:rto-refund-settlement": "node test/regression/rto-refund-settlement.regression.mjs",

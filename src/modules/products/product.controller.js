@@ -31,6 +31,7 @@ import {
   VARIANT_MANAGED_STOCK_MESSAGE,
   hasVariantStock,
 } from "../inventory/variant.service.js";
+import { inCategory, parseExtraCategoryIds } from "./product-category.js";
 
 /** A variant-bearing product's stock is the sum of its variants, by definition. */
 const sumVariantStock = (variants = []) =>
@@ -63,6 +64,7 @@ export const CreateProduct = async (req, res) => {
       price,
       mrp,
       category_id,
+      extra_category_ids,
       size,
       brand,
       stock,
@@ -106,6 +108,11 @@ export const CreateProduct = async (req, res) => {
       return res.status(400).json({
         message: `Missing required fields: ${missingFields.join(", ")}`,
       });
+    }
+
+    const extraCategories = parseExtraCategoryIds(extra_category_ids, category_id);
+    if (extraCategories.invalid.length > 0) {
+      return res.status(400).json({ message: "One of the extra categories is not a valid category" });
     }
 
     const productPrice = Number(price);
@@ -185,6 +192,7 @@ export const CreateProduct = async (req, res) => {
       price: productPrice,
       mrp: Number.isNaN(productMrp) ? productPrice : productMrp,
       category_id,
+      extra_category_ids: extraCategories.ids,
       size,
       brand,
       producthightlight,
@@ -343,7 +351,7 @@ const AUTOCOMPLETE_CANDIDATE_LIMIT = 200;
 const AUTOCOMPLETE_RESULTS = 10;
 
 const SEARCH_PROJECTION = `${SEARCH_RANKING_FIELDS} price`;
-const FUZZY_PROJECTION = "name author publisher brand category_id bestseller viewCount createdAt price";
+const FUZZY_PROJECTION = "name author publisher brand category_id extra_category_ids bestseller viewCount createdAt price";
 const AUTOCOMPLETE_PROJECTION = `${SEARCH_RANKING_FIELDS} image price stock`;
 
 /** Re-reads a ranked page of products in full, preserving the ranked order. */
@@ -424,7 +432,8 @@ export const SearchProducts = async (req, res) => {
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
     const facets = {};
 
-    if (req.query.categoryId) facets.category_id = req.query.categoryId;
+    // In $and so the text query, which is merged in with $and too, cannot replace it.
+    if (req.query.categoryId) facets.$and = [inCategory(String(req.query.categoryId))];
     if (req.query.brand) facets.brand = new RegExp(`^${escapeRegex(req.query.brand)}$`, "i");
     if (req.query.author) facets.author = new RegExp(`^${escapeRegex(req.query.author)}$`, "i");
     if (req.query.language) facets.language = new RegExp(`^${escapeRegex(req.query.language)}$`, "i");
@@ -660,7 +669,7 @@ export const GetProductById = async (req, res) => {
 export const GetProductsByCategory = async (req, res) => {
   try {
     const { categoryId } = req.params;
-    const products = await Product.find({ category_id: categoryId })
+    const products = await Product.find(inCategory(categoryId))
       .populate("category_id")
       .lean();
     const enrichedProducts = await attachReviewSummary(products);
@@ -768,6 +777,7 @@ export const UpdateProduct = async (req, res) => {
       price,
       mrp,
       category_id,
+      extra_category_ids,
       size,
       brand,
       stock,
@@ -984,6 +994,19 @@ export const UpdateProduct = async (req, res) => {
       });
     }
     if (category_id !== undefined && category_id !== "") product.category_id = category_id;
+    // Sent as a list (an empty list clears them). The main category is never kept as an
+    // extra too, also when the main category itself just changed.
+    if (extra_category_ids !== undefined) {
+      const extraCategories = parseExtraCategoryIds(extra_category_ids, product.category_id);
+      if (extraCategories.invalid.length > 0) {
+        return res.status(400).json({ message: "One of the extra categories is not a valid category" });
+      }
+      product.extra_category_ids = extraCategories.ids;
+    } else if (category_id !== undefined && category_id !== "") {
+      product.extra_category_ids = (product.extra_category_ids || []).filter(
+        (id) => String(id) !== String(product.category_id),
+      );
+    }
     if (stock !== undefined && stock !== "") {
       const nextStock = Number(stock);
       if (!Number.isInteger(nextStock) || nextStock < 0) {

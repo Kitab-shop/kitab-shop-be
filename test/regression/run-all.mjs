@@ -49,6 +49,7 @@ const suites = [
   "coupon-dates.regression.mjs",
   "catalogue-scale.regression.mjs",
   "bulk-products.regression.mjs",
+  "extra-categories.regression.mjs",
   "bill-number.regression.mjs",
   "partial-cancel-guard.regression.mjs",
   "late-capture-cancelled.regression.mjs",

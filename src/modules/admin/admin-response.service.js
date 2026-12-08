@@ -147,6 +147,12 @@ const BULK_COLUMN_ALIASES = {
   mrp: "mrp",
   categoryid: "category_id",
   category: "category_id",
+  extracategories: "extra_categories",
+  extracategory: "extra_categories",
+  extracategoryids: "extra_categories",
+  alsoin: "extra_categories",
+  othercategories: "extra_categories",
+  morecategories: "extra_categories",
   brand: "brand",
   author: "author",
   authorbio: "authorBio",
@@ -211,6 +217,27 @@ export const parseImageCellList = (value) => {
   return [...new Set(items.map((item) => String(item ?? "").trim()).filter(Boolean))];
 };
 
+// The extra-categories column: names or ids separated by "|" or a line break —
+// not commas, which category names contain ("Dermatology, Venereology and Leprosy").
+// "none" or "-" alone means no extra categories (clears them on an update row).
+export const CLEAR_EXTRA_CATEGORIES = new Set(["none", "-"]);
+
+/**
+ * Extra category ids for a sheet cell, without the main category; null when a
+ * name or id matches no category (the row is refused rather than half applied).
+ */
+export const resolveExtraCategoryCell = (value, categoryIdByName = new Map(), mainId = "") => {
+  const cells = parseImageCellList(value);
+  if (cells.length === 1 && CLEAR_EXTRA_CATEGORIES.has(cells[0].toLowerCase())) return [];
+  const ids = [];
+  for (const cell of cells) {
+    const id = mongoose.Types.ObjectId.isValid(cell) ? cell : categoryIdByName.get(cell.toLowerCase());
+    if (!id) return null;
+    if (String(id) !== String(mainId) && !ids.includes(String(id))) ids.push(String(id));
+  }
+  return ids;
+};
+
 // Bulk-import CSVs are filled in by non-technical admins who have no way to
 // look up a category's raw Mongo ObjectId, so a plain category name (matched
 // case-insensitively against categoryIdByName) is accepted alongside an id.
@@ -232,6 +259,7 @@ export const normalizeBulkProduct = (item = {}, categoryIdByName = new Map()) =>
     price,
     mrp: String(item.mrp ?? "").trim() === "" ? price : parseBulkNumber(item.mrp),
     category_id,
+    extra_category_ids: resolveExtraCategoryCell(item.extra_categories, categoryIdByName, category_id),
     size: String(item.size || "").trim() || "Standard",
     brand: String(item.brand || "").trim() || String(item.publisher || "").trim(),
     stock: String(item.stock ?? "").trim() === "" ? 0 : parseBulkNumber(item.stock),

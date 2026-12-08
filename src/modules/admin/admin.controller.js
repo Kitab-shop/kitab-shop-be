@@ -329,6 +329,7 @@ const BULK_IMPORT_FIELD_HINTS = {
   price: "price must be a number of 0 or more",
   mrp: "mrp must be a number of 0 or more",
   category_id: "category could not be matched — check the category name is spelled exactly as it appears in Products, or use its category ID",
+  extra_categories: "extra_categories could not be matched — list category names exactly as they appear in Products (or their IDs), separated by | , or write none to clear them",
   brand: "brand (or publisher) is required",
   stock: "stock must be a whole number of 0 or more",
   producthightlight: "producthightlight (a short highlight/USP for the product) is required",
@@ -350,6 +351,7 @@ const BULK_UPDATE_COLUMNS = {
   price: ["price"],
   mrp: ["mrp"],
   category_id: ["category_id", "categoryId", "category"],
+  extra_category_ids: ["extra_categories"],
   size: ["size"],
   brand: ["brand"],
   stock: ["stock"],
@@ -410,6 +412,16 @@ const buildBulkProductUpdate = ({ item, product, productId, stored, seenIds, ima
   if ("price" in $set && (!Number.isFinite($set.price) || $set.price < 0)) refuse("price");
   if ("mrp" in $set && (!Number.isFinite($set.mrp) || $set.mrp < 0)) refuse("mrp");
   if ("category_id" in $set && !mongoose.Types.ObjectId.isValid($set.category_id)) refuse("category_id");
+  if ("extra_category_ids" in $set) {
+    if ($set.extra_category_ids === null) refuse("extra_categories");
+    else {
+      // Never the main category as an extra as well — the stored one, or the new one on this row.
+      const main = String($set.category_id || stored.category_id || "");
+      $set.extra_category_ids = $set.extra_category_ids.filter((id) => id !== main);
+    }
+  } else if ("category_id" in $set && (stored.extra_category_ids || []).some((id) => String(id) === String($set.category_id))) {
+    $set.extra_category_ids = (stored.extra_category_ids || []).map(String).filter((id) => id !== String($set.category_id));
+  }
   if ("publicationYear" in $set && $set.publicationYear === null) refuse("publicationYear");
   if ("image" in $set) {
     // Unchanged is not re-checked: older products hold full-URL images from
@@ -563,6 +575,7 @@ export const BulkImportProducts = async (req, res) => {
       if (!product.category_id || !mongoose.Types.ObjectId.isValid(product.category_id)) {
         missing.push("category_id");
       }
+      if (product.extra_category_ids === null) missing.push("extra_categories");
       if (!product.brand) missing.push("brand");
       if (!Number.isInteger(product.stock) || product.stock < 0) missing.push("stock");
       if (!product.producthightlight) missing.push("producthightlight");
@@ -768,6 +781,7 @@ export const ExportProducts = async (req, res) => {
   try {
     const products = await Product.find()
       .populate("category_id", "name")
+      .populate("extra_category_ids", "name")
       .sort({ createdAt: -1 })
       .lean();
 
@@ -776,7 +790,7 @@ export const ExportProducts = async (req, res) => {
     // instead of failing on every row (category_id here is the category's
     // name, which Import also accepts — no one has to look up a raw id).
     const rows = [
-      ["id", "name", "description", "price", "mrp", "category_id", "brand", "author", "authorBio", "publisher", "isbn", "language", "pages", "edition", "publicationYear", "stock", "producthightlight", "image", "images", "size", "bestseller", "createdAt"],
+      ["id", "name", "description", "price", "mrp", "category_id", "extra_categories", "brand", "author", "authorBio", "publisher", "isbn", "language", "pages", "edition", "publicationYear", "stock", "producthightlight", "image", "images", "size", "bestseller", "createdAt"],
       ...products.map((product) => [
         product._id,
         product.name,
@@ -784,6 +798,8 @@ export const ExportProducts = async (req, res) => {
         product.price,
         product.mrp,
         product.category_id?.name || "",
+        // Names, "|"-separated, as Import reads them back.
+        (product.extra_category_ids || []).map((category) => category?.name).filter(Boolean).join(" | "),
         product.brand,
         product.author || "",
         product.authorBio || "",
