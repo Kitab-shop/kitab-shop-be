@@ -2,6 +2,7 @@ import { productCategoryIds } from "../products/product-category.js";
 import InventoryModel from "./inventory.model.js";
 import InventorySetting from "./InventorySetting.model.js";
 import ProductModel from "../products/Product.model.js";
+import { invalidateCatalogueCache } from "../products/product.controller.js";
 import { VARIANT_MANAGED_STOCK_MESSAGE, hasVariantStock } from "./variant.service.js";
 
 export const GetInventorySettings = async (req, res) => {
@@ -109,6 +110,7 @@ export const CreateInventory = async (req, res) => {
     await ProductModel.findByIdAndUpdate(product_id, {
       $set: { stock: newStock },
     });
+    invalidateCatalogueCache();
 
     return res.status(201).json({
       message: "Inventory inserted successfully",
@@ -304,6 +306,7 @@ export const UpdateStock = async (req, res) => {
     await ProductModel.findByIdAndUpdate(productId, {
       $set: { stock: newStock },
     });
+    invalidateCatalogueCache();
 
     return res.status(200).json({
       message: "Stock updated successfully",

@@ -267,6 +267,10 @@ export const CreateProduct = async (req, res) => {
  * caveat that already applies to RATE_LIMIT_STORE=memory.
  */
 let catalogueCache = null;
+// Bumped on every invalidation. A rebuild that began before a write must not
+// store its (pre-write) snapshot afterwards, or the stale list would be served
+// for the full TTL even though the write invalidated the cache.
+let catalogueGeneration = 0;
 
 /**
  * Backstop for the writes this controller never sees: order placement
@@ -279,6 +283,7 @@ const CATALOGUE_CACHE_TTL_MS = 60_000;
 
 export const invalidateCatalogueCache = () => {
   catalogueCache = null;
+  catalogueGeneration += 1;
 };
 
 export const GetAllProduct = async (req, res) => {
@@ -286,7 +291,9 @@ export const GetAllProduct = async (req, res) => {
     const expired =
       catalogueCache && Date.now() - catalogueCache.builtAt > CATALOGUE_CACHE_TTL_MS;
 
-    if (!catalogueCache || expired) {
+    let cache = catalogueCache;
+    if (!cache || expired) {
+      const generation = catalogueGeneration;
       const product = await productModel
         .find()
         .sort({ createdAt: -1 })
@@ -296,11 +303,12 @@ export const GetAllProduct = async (req, res) => {
         message: "Product found successfully",
         data: await attachReviewSummary(product),
       });
-      catalogueCache = {
+      cache = {
         body,
         etag: `W/"${createHash("sha1").update(body).digest("base64url")}"`,
         builtAt: Date.now(),
       };
+      if (generation === catalogueGeneration) catalogueCache = cache;
     }
 
     // no-cache means "revalidate", not "do not store": a conditional request
@@ -308,14 +316,14 @@ export const GetAllProduct = async (req, res) => {
     // of megabytes. Anything longer-lived would serve a stale catalogue past an
     // admin edit, which is what invalidateCatalogueCache() exists to prevent.
     res.set("Cache-Control", "no-cache");
-    res.set("ETag", catalogueCache.etag);
+    res.set("ETag", cache.etag);
 
-    if (req.headers?.["if-none-match"] === catalogueCache.etag) {
+    if (req.headers?.["if-none-match"] === cache.etag) {
       return res.status(304).end();
     }
 
     // Already serialised — res.json() would stringify the same object again.
-    return res.status(200).type("application/json").send(catalogueCache.body);
+    return res.status(200).type("application/json").send(cache.body);
   } catch (ex) {
     console.log(ex);
     return res.status(500).json({
@@ -834,6 +842,9 @@ export const UpdateProduct = async (req, res) => {
     ) {
       const baseline = Number(expectedStock);
       if (Number.isFinite(baseline) && baseline !== Number(product.stock)) {
+        // The admin's baseline came from the cached list, which is now provably
+        // stale (orders don't invalidate it). Drop it so their refetch sees live stock.
+        invalidateCatalogueCache();
         return res.status(409).json({
           message: `Stock changed while you were editing — it is now ${product.stock} (a customer may have purchased). The value was not saved; re-check and try again.`,
           code: "STOCK_CHANGED_SINCE_LOAD",
@@ -865,6 +876,7 @@ export const UpdateProduct = async (req, res) => {
           }
         }
         if (Object.keys(changed).length > 0) {
+          invalidateCatalogueCache();
           return res.status(409).json({
             message:
               "Variant stock changed while you were editing (a customer may have purchased). The save was refused — re-check the per-size numbers and try again.",
