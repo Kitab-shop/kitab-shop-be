@@ -31,7 +31,7 @@ const REQUIRED = [
   { file: "default-banner.webp", usedBy: "DEFAULT_BANNER_IMAGE — homepage with no banner set" },
   { file: "stardust.png", usedBy: "TEXTURE_IMAGE — admin background texture" },
   { file: "about-books.webp", usedBy: "DEFAULT_ABOUT_IMAGE — about page hero" },
-  { file: "about-reader.webp", usedBy: "DEFAULT_ABOUT_SECONDARY_IMAGE — about page second image" },
+  { file: "about-reading.webp", usedBy: "DEFAULT_ABOUT_SECONDARY_IMAGE — about page second image" },
 ];
 
 // Present in the repo but not referenced by any current frontend constant.
