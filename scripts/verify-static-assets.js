@@ -30,7 +30,7 @@ const REQUIRED = [
   { file: "placeholder.webp", usedBy: "PLACEHOLDER_IMAGE — every failed <img>" },
   { file: "default-banner.webp", usedBy: "DEFAULT_BANNER_IMAGE — homepage with no banner set" },
   { file: "stardust.png", usedBy: "TEXTURE_IMAGE — admin background texture" },
-  { file: "about-default.webp", usedBy: "DEFAULT_ABOUT_IMAGE — about page hero" },
+  { file: "about-books.webp", usedBy: "DEFAULT_ABOUT_IMAGE — about page hero" },
   { file: "about-reader.webp", usedBy: "DEFAULT_ABOUT_SECONDARY_IMAGE — about page second image" },
 ];
 
