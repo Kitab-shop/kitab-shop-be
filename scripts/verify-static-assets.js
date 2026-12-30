@@ -28,7 +28,7 @@ const staticDir = join(uploadsRoot, "static");
 // a visible break — a broken image, not a degraded one.
 const REQUIRED = [
   { file: "placeholder.webp", usedBy: "PLACEHOLDER_IMAGE — every failed <img>" },
-  { file: "default-banner.webp", usedBy: "DEFAULT_BANNER_IMAGE — homepage with no banner set" },
+  { file: "books-banner.webp", usedBy: "DEFAULT_BANNER_IMAGE — homepage with no banner set" },
   { file: "stardust.png", usedBy: "TEXTURE_IMAGE — admin background texture" },
   { file: "about-books.webp", usedBy: "DEFAULT_ABOUT_IMAGE — about page hero" },
   { file: "about-reading.webp", usedBy: "DEFAULT_ABOUT_SECONDARY_IMAGE — about page second image" },
