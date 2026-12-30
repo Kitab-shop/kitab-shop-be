@@ -45,11 +45,11 @@ const AboutPageSchema = new mongoose.Schema(
   {
     key: { type: String, default: "about", unique: true, index: true },
     heroImage: {
-      url: { type: String, default: "/Gemini_Generated_Image_89fz9b89fz9b89fz.webp" },
+      url: { type: String, default: "" },
       enabled: { type: Boolean, default: true },
     },
     secondaryImage: {
-      url: { type: String, default: "/Gemini_Generated_Image_89fz9b89fz9b89fz.webp" },
+      url: { type: String, default: "" },
       enabled: { type: Boolean, default: true },
     },
     title: {
