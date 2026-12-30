@@ -21,7 +21,7 @@ const defaultPolicies = [
     slug: "terms",
     heading: "Terms of Use",
     content:
-      "The basic terms that govern your use of Kitab Shop.\n\nUsing our platform\n\nBy using Kitab Shop, you agree to provide accurate information at checkout and to use our books and digital editions for personal, lawful purposes only.\n\nProduct descriptions\n\nWe do our best to keep cover images, page counts and edition details accurate, but publishers occasionally revise covers and reprints - the ISBN on the product page is always the authoritative identifier.",
+      "The basic terms that govern your use of Rivermoss Books.\n\nUsing our platform\n\nBy using Rivermoss Books, you agree to provide accurate information at checkout and to use our books and digital editions for personal, lawful purposes only.\n\nProduct descriptions\n\nWe do our best to keep cover images, page counts and edition details accurate, but publishers occasionally revise covers and reprints - the ISBN on the product page is always the authoritative identifier.",
     position: 1,
   },
   {
