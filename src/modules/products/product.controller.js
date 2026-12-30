@@ -14,6 +14,7 @@ import {
   trackSearch,
 } from "./product-query.service.js";
 import { buildSeoFields } from "./product-seo.service.js";
+import { normalizeFormatList } from "./book-format.js";
 import {
   SEARCH_RANKING_FIELDS,
   buildAnyTokenFilter,
@@ -193,7 +194,7 @@ export const CreateProduct = async (req, res) => {
       mrp: Number.isNaN(productMrp) ? productPrice : productMrp,
       category_id,
       extra_category_ids: extraCategories.ids,
-      size,
+      size: normalizeFormatList(size),
       brand,
       producthightlight,
       styles: normalizeProductStyles(styles),
@@ -925,7 +926,7 @@ export const UpdateProduct = async (req, res) => {
     }
 
     if (name !== undefined) product.name = name;
-    if (size !== undefined) product.size = size;
+    if (size !== undefined) product.size = normalizeFormatList(size);
     if (brand !== undefined) product.brand = brand;
     if (producthightlight !== undefined) product.producthightlight = producthightlight;
     if (styles !== undefined) product.styles = normalizeProductStyles(styles);

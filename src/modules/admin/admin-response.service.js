@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { normalizeFormatList } from "../products/book-format.js";
 import Order from "../orders/Order.model.js";
 import { EXCLUDE_AWAITING_PAYMENT } from "../orders/order-visibility.js";
 import UserAuthentication from "../../model/User.model.js";
@@ -171,6 +172,9 @@ const BULK_COLUMN_ALIASES = {
   gallery: "images",
   galleryimages: "images",
   size: "size",
+  format: "size",
+  binding: "size",
+  bindingtype: "size",
   bestseller: "bestseller",
   createdat: "createdAt",
 };
@@ -260,7 +264,7 @@ export const normalizeBulkProduct = (item = {}, categoryIdByName = new Map()) =>
     mrp: String(item.mrp ?? "").trim() === "" ? price : parseBulkNumber(item.mrp),
     category_id,
     extra_category_ids: resolveExtraCategoryCell(item.extra_categories, categoryIdByName, category_id),
-    size: String(item.size || "").trim() || "Standard",
+    size: normalizeFormatList(String(item.size || "").trim()) || "Standard",
     brand: String(item.brand || "").trim() || String(item.publisher || "").trim(),
     stock: String(item.stock ?? "").trim() === "" ? 0 : parseBulkNumber(item.stock),
     producthightlight: String(item.producthightlight || item.highlight || "").trim(),
