@@ -55,14 +55,14 @@ const AboutPageSchema = new mongoose.Schema(
     title: {
       type: TextBlockSchema,
       default: () => ({
-        text: "About Kitab Shop",
+        text: "About Rivermoss Books",
         font: { fontSize: 34, fontWeight: "bold", textColor: "#FFFFFF" },
       }),
     },
     intro: {
       type: TextBlockSchema,
       default: () => ({
-        text: "Kitab Shop is your neighbourhood online bookstore — curated fiction, timeless classics, fresh releases, and reliable customer support.",
+        text: "Rivermoss Books is your neighbourhood online bookstore — curated fiction, timeless classics, fresh releases, and reliable customer support.",
         font: { fontSize: 16, fontWeight: "normal", textColor: "#EFF6FF" },
       }),
     },
@@ -73,7 +73,7 @@ const AboutPageSchema = new mongoose.Schema(
       default: () => [
         {
           heading: "Who we are",
-          body: "Kitab Shop brings together fiction, non-fiction, children's books, academic titles, and every genre in between — sourced directly from verified publishers on one trusted platform. Our goal is to make book shopping simple, transparent, and dependable for every reader.",
+          body: "Rivermoss Books brings together fiction, non-fiction, children's books, academic titles, and every genre in between — sourced directly from verified publishers on one trusted platform. Our goal is to make book shopping simple, transparent, and dependable for every reader.",
         },
         {
           heading: "What we promise",
