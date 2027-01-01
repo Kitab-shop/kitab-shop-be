@@ -147,7 +147,7 @@ export const CreateRazorpayOrder = async (req, res) => {
       amount,
       currency: "INR",
       receipt,
-      notes: { userId: String(req.user.id), source: "Kitab Shop Checkout" },
+      notes: { userId: String(req.user.id), source: "Rivermoss Books Checkout" },
     });
 
     const intent = await PaymentIntent.create({
