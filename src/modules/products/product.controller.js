@@ -456,7 +456,9 @@ export const SearchProducts = async (req, res) => {
         },
       };
     }
-    if (req.query.inStock === "true") facets.stock = { $gt: 0 };
+    // The storefront hides books that are out of stock (the admin lists read
+    // the full catalogue, not this endpoint), so search never returns them.
+    facets.stock = { $gt: 0 };
     if (req.query.minPrice || req.query.maxPrice) {
       facets.price = {};
       if (req.query.minPrice) facets.price.$gte = Number(req.query.minPrice);
@@ -570,7 +572,7 @@ export const AutocompleteProducts = async (req, res) => {
     // A wider pool than the 10 shown, taken most-viewed first, so ranking — not
     // whichever documents the scan reached first — decides what is shown.
     const pool = await productModel
-      .find(buildSearchFilter(parsed, context))
+      .find(withText({ stock: { $gt: 0 } }, buildSearchFilter(parsed, context)))
       .select(AUTOCOMPLETE_PROJECTION)
       .sort({ viewCount: -1, createdAt: -1 })
       .limit(AUTOCOMPLETE_CANDIDATE_LIMIT)
