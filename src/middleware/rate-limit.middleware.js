@@ -120,6 +120,16 @@ export const authRateLimit = createRateLimit({
 });
 
 /** Write endpoints that create user content and are cheap to abuse. */
+// The Contact form had shared contentWriteRateLimit with reviews and
+// feedback, so a busy office network (one address) could use up the budget
+// and a customer's message would be refused. It has its own bucket now.
+export const contactMessageRateLimit = createRateLimit({
+  name: "contact-message",
+  windowMs: 10 * MINUTE,
+  max: 20,
+  message: "You've sent several messages in a short time. Please wait a few minutes and try again.",
+});
+
 export const contentWriteRateLimit = createRateLimit({
   name: "content-write",
   windowMs: 10 * MINUTE,
